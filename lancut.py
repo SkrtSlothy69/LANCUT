@@ -6773,6 +6773,9 @@ def do_auto(state):
     info(f"target : {BOLD}{ap['essid']}{RESET} "
          f"({ap['bssid']}, {channel_detail(ap)})")
     info(f"client : {BOLD}{client}{RESET}")
+    rec = recommend_attack(ap, state)
+    info(f"advise : {BOLD}{rec['attack']}{RESET} "
+         f"({rec['confidence']}% likely fastest) {GHOST}— {rec['why']}{RESET}")
 
     # WPA3: pure SAE has no offline 4-way/PMKID — route it to the online SAE
     # attack instead of futilely capturing. Transition is labelled then proceeds
