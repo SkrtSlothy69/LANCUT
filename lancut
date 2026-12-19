@@ -1,5 +1,0 @@
-#!/usr/bin/env bash
-# LANCUT launcher — kills any stale instance first, then runs the fresh panel.
-sudo pkill -f "Aircrack panel.py" 2>/dev/null
-sleep 0.3
-exec sudo python "$(dirname "$(readlink -f "$0")")/bin/Aircrack panel.py" "$@"
