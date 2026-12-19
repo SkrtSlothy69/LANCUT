@@ -15061,6 +15061,17 @@ def rf_audit(state, action, bssid=None, channel=None, detail=""):
             fh.write(json.dumps(rec) + "\n")
     except OSError:
         pass
+    # Cross-panel bus: mirror this real on-air action to a stable shared path so a
+    # defensive tool (AEGIS) can score its OWN detections against ground truth —
+    # what LANCUT actually transmitted. Self-reported, best-effort, never passive.
+    try:
+        bus = os.path.join(os.path.expanduser("~/.local/share/wifi-arsenal"),
+                           "activity.jsonl")
+        os.makedirs(os.path.dirname(bus), exist_ok=True)
+        with open(bus, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps({**rec, "tool": "lancut"}) + "\n")
+    except OSError:
+        pass
     tgt = f" {bssid}" if bssid else ""
     ch = f" ch{channel}" if channel is not None and channel != "" else ""
     flag = "" if in_sc is None else (" [in-scope]" if in_sc else " [OUT-OF-SCOPE]")
