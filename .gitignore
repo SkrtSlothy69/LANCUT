@@ -1,0 +1,21 @@
+# runtime / captured data — never commit
+data/
+config/
+wordlists/
+backups/
+*.log
+*.cap
+*.pcap
+*.pcapng
+*.hccapx
+*.22000
+*-01.csv
+*_beacon_ssids.txt
+wordlist_cache.json
+# generated TLS (regenerated locally by openssl at runtime)
+certs/
+*.pem
+hostapd-wpe.eap_user
+# python
+__pycache__/
+*.pyc
