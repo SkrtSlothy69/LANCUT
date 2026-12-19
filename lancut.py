@@ -13699,13 +13699,21 @@ def _decode_escape(seq, mouse=True):
     """Decode the bytes AFTER an ESC into a navigation token. Pure + testable.
     Returns 'up'/'down'/'left'/'right'/'home'/'end'/'pgup'/'pgdn',
     ('click', x, y) for a left-button press, or None for anything to ignore."""
+    simple = {"A": "up", "B": "down", "C": "right", "D": "left",
+              "H": "home", "F": "end"}
+    # SS3 application-cursor mode: ESC O A/B/C/D (and O H/F). Some terminals, tmux
+    # and screen send arrows this way; without this they were silently dropped.
+    if seq.startswith("O"):
+        return simple.get(seq[1:2])
     if not seq.startswith("["):
         return None
     body = seq[1:]
-    simple = {"A": "up", "B": "down", "C": "right", "D": "left",
-              "H": "home", "F": "end"}
     if body in simple:
         return simple[body]
+    # Modified arrows/nav: ESC[1;5A (Ctrl), ESC[1;3C (Alt) … — the FINAL byte
+    # decides the direction; the 1;<mod> prefix is just the modifier.
+    if ";" in body and body[-1:] in simple:
+        return simple[body[-1]]
     if body in ("1~", "7~"):
         return "home"
     if body in ("4~", "8~"):
@@ -13789,6 +13797,8 @@ def _read_token(mouse=True):
                 return "esc"
             if len(seq) >= 2 and seq[0] == "[" and 0x40 <= ord(c[-1]) <= 0x7E:
                 break                      # CSI final byte → sequence complete
+            if len(seq) == 2 and seq[0] == "O":
+                break                      # SS3 arrow (ESC O A) → complete, no wait
         dec = _decode_escape(seq, mouse) or "esc"
         _navlog(f"ESC seq={seq!r} -> {dec!r}")
         return dec
