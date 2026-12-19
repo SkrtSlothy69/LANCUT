@@ -1993,6 +1993,60 @@ def _target_score(ap, state=None):
     return score
 
 
+def recommend_attack(ap, state=None):
+    """Pick the single fastest VIABLE attack for one AP from its real profile, with
+    a one-line why and a rough confidence (0-100) from the actual signals: security
+    kind (classify_security decides what's even possible), live associated clients,
+    signal strength, and WPS state. Advice/ordering ONLY — it never fabricates a
+    result; the named attack still runs its own real capture/crack elsewhere."""
+    ap = ap or {}
+    s = classify_security(ap)
+    kind = s["kind"]
+    clients = 0
+    if state:
+        b = (ap.get("bssid") or "").upper()
+        clients = sum(1 for st in state.get("stations", [])
+                      if (st.get("bssid") or "").upper() == b)
+    pwr = _ap_power(ap)
+    sig = max(0, pwr + 100) if pwr > -999 else 0        # -100..0 dBm -> ~0..100
+    wps_open = bool(ap.get("wps_ver") and not ap.get("wps_locked"))
+
+    def r(attack, why, conf, transmits=True, needs_clients=False):
+        return {"attack": attack, "why": why,
+                "confidence": int(max(0, min(100, conf))),
+                "transmits": transmits, "needs_clients": needs_clients,
+                "kind": kind, "clients": clients}
+
+    if wps_open:
+        return r("WPS Pixie-Dust / PIN", "WPS unlocked — offline PIN recovery is "
+                 "the fastest key, no handshake needed.", 70 + sig * 0.3)
+    if kind == "open":
+        return r("Rogue-AP / captive portal", "Open network — no key to crack; "
+                 "evil-twin / portal only.", 95, transmits=False)
+    if kind == "wep":
+        return r("WEP IV crack", "WEP is broken — collect IVs and crack with "
+                 "aircrack-ng (PTW), not the WPA tools.", 60 + sig * 0.3)
+    if kind == "enterprise":
+        return r("Evil-twin + EAP capture", "802.1X — no PSK; stand up "
+                 "hostapd-wpe to capture RADIUS/EAP creds.", 40 + sig * 0.2)
+    if kind == "owe":
+        return r("Rogue-AP / MITM", "OWE — encrypted but no password; only "
+                 "rogue-AP / downgrade applies.", 30, transmits=False)
+    if kind == "wpa3_sae":
+        return r("Evil-twin / downgrade", "Pure WPA3-SAE — no offline PSK, PMF "
+                 "blocks deauth; downgrade lure or online SAE only.", 25 + sig * 0.1)
+    if kind in ("wpa_psk", "transition"):
+        if clients > 0:
+            return r("Deauth + handshake capture", f"{clients} client(s) up — a "
+                     "forced reconnect yields the 4-way handshake fast, then crack "
+                     "offline.", 55 + sig * 0.4 + min(clients, 4) * 5,
+                     needs_clients=True)
+        return r("PMKID clientless grab", "PSK but no clients to deauth — solicit "
+                 "the PMKID from the AP directly, then crack offline.", 45 + sig * 0.4)
+    return r("Scan / verify", "Unrecognized security — rescan before attacking.",
+             10, transmits=False)
+
+
 def render_scan(aps, stations, remaining, total):
     """Draw a live AP table with each AP's clients nested beneath it.
 
@@ -13320,9 +13374,13 @@ def do_inspect(state):
         _row("")
     for i, a in enumerate(aps[:24], 1):
         s = classify_security(a)
+        rec = recommend_attack(a, state)
+        cc = (NEON_GREEN if rec["confidence"] >= 60 else
+              NEON_YELLOW if rec["confidence"] >= 35 else GHOST)
         _row(f" {NEON_CYAN}{i:>2}{RESET} {_sec_color(s['kind'])}{s['tag']:<5}"
              f"{RESET} {_signal_bars(a['power'])} {_dbm(a['power'])} "
-             f"{NEON_PINK}{str(a['essid'])[:22]}{RESET}")
+             f"{NEON_PINK}{str(a['essid'])[:18]:<18}{RESET} "
+             f"{cc}{rec['attack']} {rec['confidence']}%{RESET}")
     _bot()
     pick = ask_int("inspect #", 1, min(24, len(aps)), default=1)
     a = aps[pick - 1]
