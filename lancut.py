@@ -15155,24 +15155,64 @@ def do_mdk4(state):
                 if not ssids:
                     warn("no names entered — nothing to spam.")
                     raise KeyboardInterrupt
-            bch = ask_int("channel to flood (1-177; match your sniffer)", 1, 177,
-                          default=6)
+            hop = ask("flood [p]inned to one channel (for a fixed sniffer) or "
+                      "[h]op across all channels (spray 2.4+5 GHz)?",
+                      default="p").strip().lower().startswith("h")
+            freqs = []
+            if hop:
+                freqs = supported_frequencies(iface_phy(iface), want=("24", "5"),
+                                              tx_only=True)
+                if not freqs:
+                    warn("this card exposes no TX channels to hop — pinning instead.")
+                    hop = False
             secs = ask_int("seconds (0 = until Ctrl-C, max 1h)", 0, 3600, default=0)
             names = _write_tmp_wordlist(state["workdir"], "_beacon_ssids.txt",
                                         ssids)
-            run(["iw", "dev", iface, "set", "channel", str(bch)])
-            info(f"beacon spam — {BOLD}{len(ssids)}{RESET} SSID(s) PINNED to "
-                 f"channel {bch} {GHOST}(put your Marauder beacon sniffer on ch "
-                 f"{bch} to see them){RESET} … {CYAN}Ctrl-C{RESET}")
-            if len(ssids) <= 12:
-                info("names: " + ", ".join(ssids))
-            # -c <ch> pins the fakes to ONE channel (no -h) so a sniffer parked
-            # there sees them all, instead of mdk4 hopping all 14 and the sniffer
-            # only catching stray glimpses.
-            _run_mdk4(["mdk4", iface, "b", "-f", names, "-c", str(bch),
-                       "-s", "100"], secs)
-            rf_audit(state, "mdk4-beacon-spam", None, bch,
-                     detail=f"{len(ssids)} SSID(s)")
+            if not hop:
+                bch = ask_int("channel to flood (1-177; match your sniffer)", 1, 177,
+                              default=6)
+                run(["iw", "dev", iface, "set", "channel", str(bch)])
+                info(f"beacon spam — {BOLD}{len(ssids)}{RESET} SSID(s) PINNED to "
+                     f"channel {bch} {GHOST}(put your Marauder beacon sniffer on ch "
+                     f"{bch} to see them){RESET} … {CYAN}Ctrl-C{RESET}")
+                if len(ssids) <= 12:
+                    info("names: " + ", ".join(ssids))
+                # -c <ch> pins the fakes to ONE channel (no -h) so a sniffer parked
+                # there sees them all, instead of mdk4 hopping all 14 and the sniffer
+                # only catching stray glimpses.
+                _run_mdk4(["mdk4", iface, "b", "-f", names, "-c", str(bch),
+                           "-s", "100"], secs)
+                rf_audit(state, "mdk4-beacon-spam", None, bch,
+                         detail=f"{len(ssids)} SSID(s)")
+            else:
+                info(f"beacon spam — {BOLD}{len(ssids)}{RESET} SSID(s) HOPPING "
+                     f"{len(freqs)} channels across 2.4+5 GHz "
+                     f"{GHOST}(a channel-hopping sniffer catches them on any band)"
+                     f"{RESET} … {CYAN}Ctrl-C{RESET}")
+                if len(ssids) <= 12:
+                    info("names: " + ", ".join(ssids))
+                # No -c: mdk4 transmits on whatever channel the interface is on, and
+                # a background hopper retunes the interface across every TX channel
+                # the card supports — so the fake beacons spray all bands (driver-
+                # agnostic, works where mdk4's own channel list does not).
+                _stop_hop = threading.Event()
+
+                def _beacon_hopper():
+                    i = 0
+                    while not _stop_hop.is_set():
+                        run(["iw", "dev", iface, "set", "freq",
+                             str(freqs[i % len(freqs)])], timeout=5)
+                        i += 1
+                        _stop_hop.wait(0.4)
+
+                _ht = threading.Thread(target=_beacon_hopper, daemon=True)
+                _ht.start()
+                try:
+                    _run_mdk4(["mdk4", iface, "b", "-f", names, "-s", "100"], secs)
+                finally:
+                    _stop_hop.set(); _ht.join(timeout=2)
+                rf_audit(state, "mdk4-beacon-spam", None, None,
+                         detail=f"{len(ssids)} SSID(s) hopping {len(freqs)} channels")
         elif c == "3":
             ap, _cl = pick_target(state)
             if not ap:
