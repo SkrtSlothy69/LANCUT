@@ -158,7 +158,14 @@ modes behind one prompt — nothing was lost, just unified:
   the same live model the menu greys out from, so it can't disagree with the
   panel.
 - **Switch adapter** — hot-swap radios mid-session, no restart.
-- **Inspect target** — full intel + a card-aware recommended attack path.
+- **Inspect target** — full intel + a card-aware recommended attack path. Every
+  row in the inspect list now also carries a **recommended attack + confidence**
+  (`recommend_attack`): from the AP's real profile — security kind, live clients,
+  signal, WPS state — it names the single fastest *viable* attack with a one-line
+  why and a 0–100 confidence, colour-graded, so the whole map reads as a target
+  profiler at a glance. It's advice/ordering only and never fabricates a result;
+  the named attack still runs its own real capture/crack. Auto-attack announces
+  the same recommendation for the target it picks before it acts.
 
 ### Attack
 - **Silent capture ★** — zero-TX passive handshake/PMKID grab; choose one target
@@ -207,6 +214,16 @@ modes behind one prompt — nothing was lost, just unified:
   execute when the client opens it in Excel) and the HTML escapes all
   attacker-controlled text (XSS-safe). Each network carries its passively-
   identified **model / device name** when WPS recon got it.
+- **Chain-of-custody log** — every frame-*transmitting* action (deauth, PMKID,
+  WPS, mdk4, evil-twin) is recorded to `<workdir>/rf_actions.jsonl` with the real
+  target, channel and in-scope flag — proof every on-air action stayed inside the
+  ROE. Passive/listen-only work is never logged. Each record is also mirrored to a
+  shared cross-panel bus (`~/.local/share/wifi-arsenal/activity.jsonl`) so a
+  defensive tool (AEGIS) can score its own detection coverage against what was
+  actually sent.
+- **Beacon spam pin/hop** — the mdk4 beacon flood offers **[p]in** to one channel
+  (for a fixed sniffer) or **[h]op** across every TX channel the card supports
+  (2.4 + 5 GHz) via a background interface hopper, so the fakes spray all bands.
 
 ### Reliability
 - **No-hang guarantee** — every helper command runs under a timeout, so a wedged
