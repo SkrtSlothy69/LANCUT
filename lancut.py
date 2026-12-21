@@ -19,6 +19,7 @@ import fnmatch
 import functools
 import getpass
 import glob
+import hashlib
 import html as _htmlmod
 import io
 import itertools
@@ -5771,6 +5772,44 @@ def _hc_stage_cmd(hc, args, session="lancut", workload="3"):
     return [*cmd, hc, *args]
 
 
+def _crack_session_name(prefix, hc):
+    """Deterministic per-capture hashcat session name: the SAME capture always
+    maps to the SAME session name (so Crack Lab → 11 / auto-resume resumes the
+    right target, not whichever one last used a shared fixed name), and
+    DIFFERENT captures never collide on one name."""
+    h = hashlib.md5(os.path.abspath(hc).encode()).hexdigest()[:10]
+    return f"{prefix}_{h}"
+
+
+def _stage_progress_path(state, hc):
+    h = hashlib.md5(os.path.abspath(hc).encode()).hexdigest()[:16]
+    return os.path.join(state.get("workdir", "."), ".crack_progress", f"{h}.json")
+
+
+def _load_stage_progress(state, hc):
+    """Stage names already run to EXHAUSTION (no crack) for this exact capture in
+    a prior smart_crack/_crack_hc run — so a re-run after an interruption skips
+    the work it already finished instead of redoing it from stage 1."""
+    try:
+        with open(_stage_progress_path(state, hc)) as f:
+            data = json.load(f)
+        if isinstance(data, dict) and isinstance(data.get("completed"), list):
+            return set(data["completed"])
+    except Exception:
+        pass
+    return set()
+
+
+def _save_stage_progress(state, hc, completed):
+    try:
+        p = _stage_progress_path(state, hc)
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "w") as f:
+            json.dump({"completed": sorted(completed or [])}, f)
+    except (OSError, TypeError):
+        pass
+
+
 def _hc_show(hc):
     """Return hashcat's cracked passwords for this hash (from the potfile).
     Bounded: a wedged hashcat --show (GPU driver wait) can't hang the pipeline,
@@ -6302,8 +6341,19 @@ def smart_crack(state, cap):
     if state.get("hc_brain") and gpu is not False and _brain_start():
         info("hashcat brain ON — already-tried candidates will be skipped")
 
+    # Pipeline-level resume: stage names this exact capture already ran to
+    # EXHAUSTION (no crack) in an earlier, interrupted smart_crack call — so
+    # re-running after a Ctrl-C/reboot skips the work already done instead of
+    # redoing every earlier stage from scratch. A session name unique to THIS
+    # capture (not a shared fixed name) keeps Crack Lab → 11's resume unambiguous.
+    session = _crack_session_name("lancut_smart", hc)
+    done = _load_stage_progress(state, hc)
+    skipped_resume = 0
     try:
         for i, (name, args) in enumerate(stages, 1):
+            if name in done:
+                skipped_resume += 1
+                continue
             # Honest ETA preview: only for heavy stages (so instant lists never
             # wait on a benchmark). Keyspace is computed from the args; speed is the
             # REAL cached hashcat -b number. A stage estimated over a year is
@@ -6322,13 +6372,17 @@ def smart_crack(state, cap):
                         continue
                     eta_str = (f"   {GHOST}≈{_fmt_eta(etas)} · {ks:,} "
                                f"candidates{RESET}")
+            if skipped_resume:
+                info(f"resumed: skipped {skipped_resume} stage(s) already "
+                     f"exhausted in an earlier interrupted run")
+                skipped_resume = 0
             t = gpu_temp()
             ttxt = f" {GHOST}· GPU {t:.0f}°C{RESET}" if t else ""
             print(f"\n  {NEON_PINK}▌{RESET} {NEON_CYAN}stage {i}/{len(stages)}"
                   f"{RESET}  {NEON_PURPLE}{name}{RESET}{eta_str}{ttxt}   "
                   f"{GHOST}(s=status · q=skip this stage){RESET}")
             # --session makes an interrupted stage resumable (Crack Lab → 11).
-            subprocess.run(_hc_stage_cmd(hc, args, "lancut_smart"))
+            r = subprocess.run(_hc_stage_cmd(hc, args, session))
             got = _hc_show(hc)
             if got:
                 ok(f"{BOLD}{GREEN}CRACKED{RESET} — on stage {i} ({name}):")
@@ -6337,6 +6391,9 @@ def smart_crack(state, cap):
                 key = got.strip().splitlines()[-1].split(":", 1)[-1]
                 notify("LANCUT — key cracked", f"{essid or 'target'}: {key}")
                 return
+            if r.returncode == 1:           # exhausted keyspace, genuinely no match
+                done.add(name)
+                _save_stage_progress(state, hc, done)
         warn("not cracked by the smart pipeline — try a bigger wordlist (Crack "
              "menu → Full) or a longer mask")
     finally:
@@ -6380,16 +6437,29 @@ def _crack_hc(state, hc, essid="", bssid=""):
         _brain_start()
     stages, extras = _build_crack_stages(state, [essid] if essid else [],
                                          [bssid] if bssid else [])
+    session = _crack_session_name("lancut_mana", hc)
+    done = _load_stage_progress(state, hc)
+    skipped_resume = 0
     try:
         for i, (name, args) in enumerate(stages, 1):
+            if name in done:
+                skipped_resume += 1
+                continue
+            if skipped_resume:
+                info(f"resumed: skipped {skipped_resume} stage(s) already "
+                     f"exhausted in an earlier interrupted run")
+                skipped_resume = 0
             print(f"  {NEON_PINK}▌{RESET} stage {i}/{len(stages)} "
                   f"{NEON_PURPLE}{name}{RESET}")
-            subprocess.run(_hc_stage_cmd(hc, args, "lancut_mana"))
+            r = subprocess.run(_hc_stage_cmd(hc, args, session))
             got = _hc_show(hc)
             if got:
                 ok(f"{BOLD}{GREEN}CRACKED{RESET} on stage {i} ({name}):")
                 print(got)
                 return
+            if r.returncode == 1:
+                done.add(name)
+                _save_stage_progress(state, hc, done)
         warn("not cracked by the pipeline (bigger wordlist in Crack Lab may help)")
     finally:
         _brain_stop()
