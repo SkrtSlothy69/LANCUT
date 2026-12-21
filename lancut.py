@@ -5805,9 +5805,31 @@ def _save_stage_progress(state, hc, completed):
         p = _stage_progress_path(state, hc)
         os.makedirs(os.path.dirname(p), exist_ok=True)
         with open(p, "w") as f:
-            json.dump({"completed": sorted(completed or [])}, f)
+            json.dump({"completed": sorted(completed or []), "hc": os.path.abspath(hc),
+                      "updated": datetime.now().isoformat(timespec="seconds")}, f)
     except (OSError, TypeError):
         pass
+
+
+def _crack_progress_summary(state):
+    """Per-capture crack EFFORT for the engagement report: how many pipeline
+    stages have been run to exhaustion so far on each .hc22000, from the real
+    .crack_progress records — not a claim about whether it's crackable."""
+    out = []
+    d = os.path.join(state.get("workdir", "."), ".crack_progress")
+    for p in sorted(glob.glob(os.path.join(d, "*.json"))):
+        try:
+            with open(p) as f:
+                data = json.load(f)
+        except Exception:
+            continue
+        if not isinstance(data, dict):
+            continue
+        hc = data.get("hc", "")
+        n = len(data.get("completed") or [])
+        if hc and n:
+            out.append((os.path.basename(hc), n, data.get("updated", "")))
+    return out
 
 
 def _hc_show(hc):
@@ -8785,7 +8807,8 @@ def _csv_cell(val):
     return '"' + s.replace('"', '""') + '"'
 
 
-def write_html_report(path, meta, keys, networks, captures, rf_actions=None):
+def write_html_report(path, meta, keys, networks, captures, rf_actions=None,
+                       crack_progress=None):
     """Render a clean, self-contained HTML engagement report (dark, no external
     assets, safe to open in any browser). Its own function so it can be reused
     and tested apart from do_report. ALL attacker-controlled text (ESSIDs, keys,
@@ -8793,7 +8816,9 @@ def write_html_report(path, meta, keys, networks, captures, rf_actions=None):
     injected markup. `networks` rows are dicts: essid, bssid, channel, security,
     clients, device, in_scope. `keys` is [(essid, password)]; `captures` is
     [(name, kb)]; `rf_actions` is the optional chain-of-custody list from
-    load_rf_audit(); `meta` carries title/operator/date/iface/scope."""
+    load_rf_audit(); `crack_progress` is the optional [(capture, n_stages, as_of)]
+    from _crack_progress_summary() — real pipeline effort, not a crackability
+    claim; `meta` carries title/operator/date/iface/scope."""
     esc = _htmlmod.escape
 
     def cell(v):
@@ -8835,6 +8860,11 @@ def write_html_report(path, meta, keys, networks, captures, rf_actions=None):
     rfrows = rfrows or "<tr><td colspan=6 class=dim>no on-air actions logged</td></tr>"
     rf_banner = (f"<p class=oosbanner>⚠ {len(rf_oos)} transmission(s) recorded "
                  f"OUT OF SCOPE — review before delivery.</p>" if rf_oos else "")
+    cprows = "".join(
+        f"<tr><td class=mono>{cell(nm)}</td><td>{cell(n)}</td>"
+        f"<td class=dim>{cell(when)}</td></tr>"
+        for nm, n, when in (crack_progress or [])
+    ) or "<tr><td colspan=3 class=dim>no pipeline runs recorded</td></tr>"
 
     doc = f"""<!doctype html><html lang=en><head><meta charset=utf-8>
 <meta name=viewport content="width=device-width,initial-scale=1">
@@ -8889,6 +8919,11 @@ footer{{margin-top:2rem;color:#484f58;font-size:.75rem;text-align:center}}
 {rf_banner}
 <table><thead><tr><th>Time</th><th>Action</th><th>BSSID</th><th>Ch</th>
 <th>In&nbsp;scope</th><th>Detail</th></tr></thead><tbody>{rfrows}</tbody></table>
+<h2>Crack effort</h2>
+<p class=meta>Pipeline stages run to exhaustion per capture — effort invested,
+not a crackability claim; a capture absent here simply hasn't been run yet.</p>
+<table><thead><tr><th>Capture</th><th>Stages exhausted</th><th>As of</th></tr></thead>
+<tbody>{cprows}</tbody></table>
 <footer>LANCUT · authorized security testing only</footer>
 </div></body></html>"""
     with open(path, "w", encoding="utf-8") as fh:
@@ -8984,6 +9019,17 @@ def do_report(state):
     else:
         txt.append("  (no on-air actions logged this engagement)")
 
+    # Crack effort: real per-capture pipeline progress (stages exhausted so far),
+    # not a vulnerability claim — shows work invested even on targets not yet
+    # cracked (or correctly marked unrecoverable after every stage ran dry).
+    progress = _crack_progress_summary(state)
+    txt += ["", "-- Crack effort (pipeline stages exhausted per capture) --"]
+    if progress:
+        for name, n, when in progress:
+            txt.append(f"  {name:<28} {n} stage(s) tried, no crack  (as of {when})")
+    else:
+        txt.append("  (no pipeline runs recorded this engagement)")
+
     try:
         with open(base + ".txt", "w", encoding="utf-8") as fh:
             fh.write("\n".join(txt) + "\n")
@@ -9013,6 +9059,11 @@ def do_report(state):
                     fh.write(",".join(_csv_cell(x) for x in [
                         r.get("ts", ""), r.get("action", ""), r.get("bssid", ""),
                         r.get("channel", ""), insc, r.get("detail", "")]) + "\n")
+        if progress:
+            with open(base + "_crack_effort.csv", "w", encoding="utf-8") as fh:
+                fh.write("capture,stages_exhausted,as_of\n")
+                for name, n, when in progress:
+                    fh.write(",".join(_csv_cell(x) for x in [name, n, when]) + "\n")
         # Clean HTML deliverable — the version you actually hand someone.
         write_html_report(
             base + ".html",
@@ -9027,11 +9078,11 @@ def do_report(state):
               "device": _devstr(a.get("bssid", "")),
               "in_scope": in_scope(state, a)} for a in aps],
             [(os.path.basename(c), os.path.getsize(c) // 1024) for c in caps],
-            rf_actions=rf)
+            rf_actions=rf, crack_progress=progress)
         user = os.environ.get("SUDO_USER")
         if user and shutil.which("chown"):
             for ext in (".txt", "_networks.csv", "_keys.csv",
-                        "_rf_actions.csv", ".html"):
+                        "_rf_actions.csv", "_crack_effort.csv", ".html"):
                 if os.path.exists(base + ext):
                     run(["chown", f"{user}:{user}", base + ext])
     except OSError as e:
