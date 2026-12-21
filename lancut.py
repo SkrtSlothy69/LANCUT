@@ -5341,6 +5341,34 @@ def oui_vendor(bssid):
     return _load_oui().get(oui, "")
 
 
+# Router/ONT BUILDERS with a well-sourced, publicly-documented factory-default
+# WPA-key FORMAT (never a claimed key — just a shape: digit count or hex width).
+# Deliberately small and conservative, same bar as the WPS known_pins.db: only
+# builders where the default-key SHAPE is widely documented pentesting
+# knowledge. Modern Netgear/ASUS/TP-Link/D-Link random alnum defaults are NOT
+# formulaic (same reason Arcadyan WPS PINs were never added) and stay out.
+_VENDOR_KEY_FORMAT = {
+    "huawei": ("digits8", None),
+    "zte": ("digits8", None),
+    "sagemcom": ("digits8", None),
+    "technicolor": ("hex10", None),
+    "thomson": ("hex10", None),
+    "pirelli": ("hex10", None),
+    "alcatel": ("hex10", None),
+}
+
+
+def _vendor_mask_hint(vendor):
+    """(kind, extra) for a vendor string matching `_VENDOR_KEY_FORMAT`, else
+    None. Used only to REORDER which default-key mask tries first for that
+    target — every other mask still runs after it, for every target."""
+    v = (vendor or "").lower()
+    for key, fmt in _VENDOR_KEY_FORMAT.items():
+        if key in v:
+            return fmt
+    return None
+
+
 # Rough device CLASS from the OUI vendor — enough to tell a phone from a laptop
 # from an IoT gadget at a glance when choosing which client to deauth (a laptop
 # reconnects fast → quick handshake; an always-on IoT device is a reliable
@@ -6161,6 +6189,21 @@ def _build_crack_stages(state, essids, bssids):
     if quick and rule1:
         stages.append((f"{wl_name(quick)} × {wl_name(rule1)}",
                        ["-a", "0", quick, "-r", rule1]))
+    # Vendor-prioritized default-key FORMAT, for OUIs of router/ONT builders with
+    # a WELL-DOCUMENTED factory-default WPA-key shape (e.g. several Huawei/ZTE/
+    # Sagemcom-built ISP ONTs ship 8-digit-numeric defaults; several Technicolor/
+    # Thomson/Pirelli gateways ship 10-char upper-hex defaults). This never claims
+    # the AP still has its factory key — it only tries the matching mask FIRST,
+    # honestly labeled; the same generic masks still run below for every target.
+    vfmt = _vendor_mask_hint(vendor)
+    if gpu is not False and vfmt:
+        vkind, vmask = vfmt
+        if vkind == "digits8":
+            stages.append((f"8-digit keys{vlabel} — documented ISP-default format, tried first",
+                           ["-a", "3", vmask, "-O"]))
+        elif vkind == "hex10":
+            stages.append((f"10 upper-hex keys{vlabel} — documented ISP-default format, tried first",
+                           ["-a", "3", *HEX, "?1" * 10, "-O"]))
     if gpu is not False:
         stages.append(("8-digit default keys  (?d×8)",
                        ["-a", "3", "?d" * 8, "-O"]))
